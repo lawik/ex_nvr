@@ -12,7 +12,7 @@ defmodule ExNVR.Nerves.GrafanaAgent.ConfigRenderer do
     template_config = File.read!(template_file(opts))
     rendered_config = EEx.eval_string(template_config, assigns: opts)
     config_file_path = Path.join(config_dir, "agent.yml")
-    File.write(config_file_path, rendered_config)
+    write_durably(config_file_path, rendered_config)
   end
 
   @spec generate_log_config(Keyword.t(), Path.t()) :: String.t()
@@ -29,7 +29,17 @@ defmodule ExNVR.Nerves.GrafanaAgent.ConfigRenderer do
 
       rendered_config = EEx.eval_string(template_config, assigns: opts)
 
-      File.write!(config_file, config <> "\n\n" <> rendered_config)
+      :ok = write_durably(config_file, config <> "\n\n" <> rendered_config)
+    end
+  end
+
+  # Written beside the file with O_SYNC, then renamed over it: a power cut
+  # leaves the old file or the new one, never an empty one.
+  defp write_durably(path, data) do
+    tmp = path <> ".tmp"
+
+    with :ok <- File.write(tmp, data, [:sync]) do
+      File.rename(tmp, path)
     end
   end
 

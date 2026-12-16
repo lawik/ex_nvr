@@ -12,6 +12,12 @@ defmodule ExNVR.Nerves.GrafanaAgent do
 
   @github_release_url "https://github.com/grafana/agent/releases/download/v0.44.2/grafana-agent-linux-arm64.zip"
 
+  # SHA-256 of grafana-agent-linux-arm64 in that release. A power cut can
+  # leave a binary that is partly zeros; it then crashes at every boot. The
+  # binary is checked before it is started and fetched again if it is not
+  # this one.
+  @agent_sha256 "201a6f7d7e5f83c92ab6692862c8140347434f206658ff1c47b9984f6ae5f1e6"
+
   @default_config [
     config_dir: "/data/grafana_agent",
     wal_directory: "/data/grafana_agent",
@@ -48,13 +54,20 @@ defmodule ExNVR.Nerves.GrafanaAgent do
     # in the next version (v0.23.0)
     configure_logging(state)
 
-    case File.exists?(Path.join(config_dir, "grafana-agent")) do
-      true ->
-        {:ok, start_grafana_agent(state)}
+    {:ok, state, {:continue, :check_agent}}
+  end
 
-      false ->
-        Process.send_after(self(), :download, to_timeout(second: 5))
-        {:ok, state}
+  @impl true
+  def handle_continue(:check_agent, state) do
+    agent = Path.join(state.config_dir, "grafana-agent")
+
+    if File.regular?(agent) and sha256_file(agent) == @agent_sha256 do
+      {:noreply, start_grafana_agent(state)}
+    else
+      if File.exists?(agent), do: Logger.warning("grafana-agent is damaged, downloading it again")
+      File.rm(agent)
+      Process.send_after(self(), :download, to_timeout(second: 5))
+      {:noreply, state}
     end
   end
 
@@ -82,7 +95,17 @@ defmodule ExNVR.Nerves.GrafanaAgent do
 
     Logger.info("Unzip grafana agent zip file...")
     {:ok, [grafana_agent]} = :zip.unzip(to_charlist(tmp_path), cwd: to_charlist(state.config_dir))
-    File.rename!(List.to_string(grafana_agent), Path.join(state.config_dir, "grafana-agent"))
+    grafana_agent = List.to_string(grafana_agent)
+
+    if sha256_file(grafana_agent) != @agent_sha256,
+      do: raise("downloaded grafana-agent does not match its SHA-256")
+
+    # On the card before the rename: otherwise a cut can leave the new name
+    # on a file whose data never got written.
+    {:ok, fd} = :file.open(grafana_agent, [:read, :raw])
+    :ok = :file.sync(fd)
+    :ok = :file.close(fd)
+    File.rename!(grafana_agent, Path.join(state.config_dir, "grafana-agent"))
 
     File.rm!(tmp_path)
 
@@ -92,6 +115,14 @@ defmodule ExNVR.Nerves.GrafanaAgent do
   @impl true
   def handle_info(_msg, state) do
     {:noreply, state}
+  end
+
+  defp sha256_file(path) do
+    path
+    |> File.stream!(1_048_576)
+    |> Enum.reduce(:crypto.hash_init(:sha256), &:crypto.hash_update(&2, &1))
+    |> :crypto.hash_final()
+    |> Base.encode16(case: :lower)
   end
 
   defp start_grafana_agent(%{config_dir: config_dir} = state) do
