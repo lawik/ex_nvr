@@ -213,7 +213,10 @@ config :nerves_time, :servers, [
   "3.pool.ntp.org"
 ]
 
-config :tzdata, data_dir: "/data/elixir_tzdata"
+# tzdata writes its ETS file without fsync or a rename: a power cut soon
+# after leaves it full of zeros, and tzdata (with ex_nvr) fails at every
+# boot. Read the release's own copy instead; updates come with firmware.
+config :tzdata, :autoupdate, :disabled
 
 root_source_code = [
   File.cwd!(),
